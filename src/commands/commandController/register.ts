@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { type CommandController } from './index';
 import { GitCommand } from '../../config/commands';
+import { copyCommitPath, copyCommitRelativePath, revealCommitPath } from './commitPathActions';
 
 export function register(this: CommandController, context: vscode.ExtensionContext): void {
   const explicitAliases = (command: string): string[] => {
@@ -157,6 +158,9 @@ export function register(this: CommandController, context: vscode.ExtensionConte
 
   register(GitCommand.GraphCopyCommitMessage, this.handleGraphCopyCommitMessage.bind(this));
 
+  register(GitCommand.CommitCopyPath, copyCommitPath);
+  register(GitCommand.CommitCopyRelativePath, copyCommitRelativePath);
+  register(GitCommand.CommitRevealInExplorer, revealCommitPath);
   register(GitCommand.GraphOpenFileDiff, this.handleOpenFileDiff.bind(this));
 
   register(

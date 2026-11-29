@@ -2,7 +2,7 @@
   "name": "vscode-git-client",
   "displayName": "VS Code Git Client",
   "description": "A powerful Git client for VS Code with branch tree, stashes, graph, submodules, worktrees, merge/diff/compare workflows.",
-  "version": "1.24.1",
+  "version": "1.25.0",
   "publisher": "thanhtunguet",
   "icon": "media/vscodegitclient.png",
   "main": "./dist/extension.js",
@@ -395,6 +395,21 @@
       {
         "command": "vscodeGitClient.graph.copyCommitMessage",
         "title": "Copy Commit Message",
+        "category": "VS Code Git Client"
+      },
+      {
+        "command": "vscodeGitClient.commit.copyPath",
+        "title": "Copy Path",
+        "category": "VS Code Git Client"
+      },
+      {
+        "command": "vscodeGitClient.commit.copyRelativePath",
+        "title": "Copy Relative Path",
+        "category": "VS Code Git Client"
+      },
+      {
+        "command": "vscodeGitClient.commit.revealInExplorer",
+        "title": "Reveal in File Explorer",
         "category": "VS Code Git Client"
       },
       {
@@ -979,6 +994,21 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "vscodeGitClient.commit.copyPath",
+          "when": "(view == vscodeGitClient.graph && viewItem =~ /graphCommit(File|Folder)/) || (view == vscodeGitClient.commitView && viewItem =~ /commitViewFile|commitViewFolder|commitRangeFile|workingTreeCompareFile|revisionViewFile/)",
+          "group": "z_path@0"
+        },
+        {
+          "command": "vscodeGitClient.commit.copyRelativePath",
+          "when": "(view == vscodeGitClient.graph && viewItem =~ /graphCommit(File|Folder)/) || (view == vscodeGitClient.commitView && viewItem =~ /commitViewFile|commitViewFolder|commitRangeFile|workingTreeCompareFile|revisionViewFile/)",
+          "group": "z_path@1"
+        },
+        {
+          "command": "vscodeGitClient.commit.revealInExplorer",
+          "when": "(view == vscodeGitClient.graph && viewItem =~ /graphCommit(File|Folder)/) || (view == vscodeGitClient.commitView && viewItem =~ /commitViewFile|commitViewFolder|commitRangeFile|workingTreeCompareFile|revisionViewFile/)",
+          "group": "z_path@2"
+        },
         {
           "command": "vscodeGitClient.branch.checkout",
           "when": "view == vscodeGitClient.branches && (viewItem == branchRefLocal || viewItem == branchRefRemote)",
