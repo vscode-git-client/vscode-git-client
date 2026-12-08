@@ -54,6 +54,20 @@ export class GraphFilterSession {
     return this.getSnapshot({ filters: {}, commits: [], hasMore: false });
   }
 
+  /**
+   * Copy the master graph into the session so later pagination continues from
+   * exactly the commits the view received, even if the shared master graph is
+   * replaced by a background refresh (for example after a repository switch).
+   */
+  pinMaster(master: GraphFilterSnapshot): GraphFilterSnapshot {
+    this.applyEpoch++;
+    this.filters = {};
+    this.commits = [...master.commits];
+    this.hasMore = master.hasMore;
+    this.usingMaster = false;
+    return this.getSnapshot(master);
+  }
+
   clear(master: GraphFilterSnapshot): GraphFilterSnapshot {
     this.applyEpoch++;
     this.filters = {};

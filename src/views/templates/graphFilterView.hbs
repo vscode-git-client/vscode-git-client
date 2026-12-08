@@ -168,6 +168,17 @@
       padding-top: 0;
       margin-top: 0;
     }
+    .repository-picker {
+      min-width: 180px;
+      max-width: 260px;
+      padding: 6px 8px;
+      border: 1px solid var(--vscode-input-border, var(--border));
+      border-radius: 4px;
+      background: var(--vscode-input-background);
+      color: var(--vscode-input-foreground);
+      font: inherit;
+      font-size: 12px;
+    }
     {{> partials/styles/outlineButton
       selector=".actions button.secondary"
       padding="6px 12px"
@@ -217,6 +228,7 @@
         </div>
       {{else}}
         <div class="actions">
+          <select id="repository-picker" class="repository-picker" aria-label="Repository" title="Repository" hidden></select>
           <button type="button" class="secondary" id="clear">Clear Filters</button>
         </div>
       {{/unless}}
@@ -329,7 +341,8 @@
       virtThreshold: 200,
       selectedBranches: [],
       selectedAuthors: [],
-      totalCount: 0
+      totalCount: 0,
+      selectedRepositoryId: ''
     };
     const messageInput = document.getElementById('message');
     const branchInput = document.getElementById('branch');
@@ -344,6 +357,7 @@
     const previewBody = document.getElementById('preview-body');
     const cancelButton = document.getElementById('cancel');
     const clearButton = document.getElementById('clear');
+    const repositoryPicker = document.getElementById('repository-picker');
     const fieldClearButtons = Array.from(document.querySelectorAll('.field-clear'));
     let applyDebounceTimer = null;
     let loadMoreObserver = null;
@@ -507,8 +521,17 @@
         state.hasMore = Boolean(msg.hasMore);
         state.streaming = false;
         state.streamingSeen = false;
-        if (typeof msg.totalCount === 'number' && msg.totalCount > 0) {
+        if (typeof msg.totalCount === 'number' && msg.totalCount >= 0) {
           state.totalCount = msg.totalCount;
+        }
+        const selectedRepositoryId = typeof msg.selectedRepositoryId === 'string'
+          ? msg.selectedRepositoryId
+          : '';
+        const repositoryChanged = selectedRepositoryId !== state.selectedRepositoryId;
+        state.selectedRepositoryId = selectedRepositoryId;
+        renderRepositoryPicker(msg.repositories, selectedRepositoryId);
+        if (repositoryChanged) {
+          state.allAuthors = [];
         }
         if (typeof msg.virtThreshold === 'number' && msg.virtThreshold >= 0) {
           state.virtThreshold = msg.virtThreshold;
@@ -559,6 +582,11 @@
         appendRows(newCommits);
         return;
       }
+      if (msg && msg.type === 'branches') {
+        state.branches = Array.isArray(msg.branches) ? msg.branches : [];
+        branchAutocomplete.setSource(state.branches);
+        return;
+      }
       if (msg && msg.type === 'loadMoreError') {
         state.loading = false;
         state.loadMoreErrored = true;
@@ -566,6 +594,23 @@
         return;
       }
     });
+
+    function renderRepositoryPicker(repositories, selectedRepositoryId) {
+      if (!repositoryPicker) { return; }
+      const options = Array.isArray(repositories) ? repositories : [];
+      repositoryPicker.replaceChildren();
+      options.forEach((repository) => {
+        if (!repository || typeof repository.id !== 'string' || typeof repository.label !== 'string') {
+          return;
+        }
+        const option = document.createElement('option');
+        option.value = repository.id;
+        option.textContent = repository.label;
+        repositoryPicker.appendChild(option);
+      });
+      repositoryPicker.hidden = options.length < 2;
+      repositoryPicker.value = selectedRepositoryId;
+    }
 
     function escapeHtml(value) {
       return String(value)
@@ -1157,6 +1202,19 @@
         }
         renderPreview();
         scheduleApplyFilters();
+      });
+    }
+
+    if (repositoryPicker) {
+      repositoryPicker.addEventListener('change', () => {
+        cancelPendingApply();
+        clearFilterInputs();
+        state.loading = true;
+        renderPreview();
+        vscode.postMessage({
+          type: 'selectRepository',
+          repositoryId: repositoryPicker.value
+        });
       });
     }
 

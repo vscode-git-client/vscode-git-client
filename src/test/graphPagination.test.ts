@@ -57,6 +57,16 @@ function makeWorkspaceState(): vscode.Memento {
   } as vscode.Memento;
 }
 
+async function waitFor(condition: () => boolean, timeoutMs = 1000): Promise<void> {
+  const startedAt = Date.now();
+  while (!condition()) {
+    if (Date.now() - startedAt > timeoutMs) {
+      throw new Error('Timed out waiting for condition');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 const stubLogger = {
   info: () => {},
   warn: () => {},
@@ -166,6 +176,92 @@ describe('StateStore graph pagination', () => {
     assert.strictEqual(state.graphHasMore, false, 'should be false after partial-page reload');
     assert.strictEqual(state.graph.length, 10, 'graph should be replaced not appended');
   });
+
+  it('switchRepository resolves after a small graph page and skips hidden graph reloads', async () => {
+    const calls: Array<{ maxCount: number; skip: number }> = [];
+    let localBranchLoads = 0;
+    const stubGit = {
+      ...(makeStubGit(async (maxCount, skip) => {
+        calls.push({ maxCount, skip });
+        return makeFullPage(maxCount);
+      }) as Record<string, unknown>),
+      getLocalBranches: async () => {
+        localBranchLoads++;
+        return [];
+      },
+      selectRepository: () => true
+    };
+    const state = new StateStore(
+      stubGit as never,
+      stubLogger as never,
+      { get: () => undefined } as never,
+      makeWorkspaceState()
+    );
+
+    await state.switchRepository(vscode.Uri.file('/workspace/submodule'));
+
+    assert.deepStrictEqual(calls, [{ maxCount: 100, skip: 0 }]);
+    assert.strictEqual(state.graph.length, 100);
+    assert.strictEqual(state.graphHasMore, true, 'pagination continues from the small page');
+
+    await waitFor(() => localBranchLoads > 0);
+    assert.strictEqual(localBranchLoads, 1, 'refs load in the background refresh');
+    assert.deepStrictEqual(calls, [{ maxCount: 100, skip: 0 }], 'hidden graph is not reloaded');
+  });
+
+  it('switchRepository reloads a visible graph at the normal page size in background', async () => {
+    const calls: Array<{ maxCount: number; skip: number }> = [];
+    const stubGit = {
+      ...(makeStubGit(async (maxCount, skip) => {
+        calls.push({ maxCount, skip });
+        return makeFullPage(maxCount);
+      }) as Record<string, unknown>),
+      selectRepository: () => true
+    };
+    const state = new StateStore(
+      stubGit as never,
+      stubLogger as never,
+      { get: () => undefined } as never,
+      makeWorkspaceState()
+    );
+    state.setRefreshScopeVisible('graph', true);
+    await waitFor(() => calls.length > 0);
+    calls.length = 0;
+
+    await state.switchRepository(vscode.Uri.file('/workspace/submodule'));
+    assert.deepStrictEqual(calls[0], { maxCount: 100, skip: 0 });
+
+    await waitFor(() => calls.length >= 2);
+    assert.deepStrictEqual(calls[1], { maxCount: 200, skip: 0 });
+  });
+
+  it('switchRepository logs background refresh failures instead of rejecting', async () => {
+    let isRepoCalls = 0;
+    const warnings: string[] = [];
+    const stubGit = {
+      ...(makeStubGit(async (maxCount) => makeFullPage(maxCount)) as Record<string, unknown>),
+      isRepo: async () => {
+        isRepoCalls++;
+        if (isRepoCalls > 1) {
+          throw new Error('git unavailable');
+        }
+        return true;
+      },
+      selectRepository: () => true
+    };
+    const logger = { ...stubLogger, warn: (message: string) => warnings.push(message) };
+    const state = new StateStore(
+      stubGit as never,
+      logger as never,
+      { get: () => undefined } as never,
+      makeWorkspaceState()
+    );
+
+    assert.strictEqual(await state.switchRepository(vscode.Uri.file('/workspace/submodule')), true);
+
+    await waitFor(() => warnings.length > 0);
+    assert.match(warnings[0], /Background refresh after repository switch failed: .*git unavailable/);
+  });
 });
 
 describe('GraphTreeProvider pagination', () => {
@@ -192,6 +288,52 @@ describe('GraphTreeProvider pagination', () => {
 });
 
 describe('GraphFilterSession', () => {
+  it('pinMaster keeps pagination aligned when the master graph is replaced later', async () => {
+    const firstPage = makeFullPage(100);
+    const calls: Array<{ maxCount: number; skip: number }> = [];
+    const session = new GraphFilterSession(
+      async (maxCount, skip) => {
+        calls.push({ maxCount, skip });
+        return makeFullPage(maxCount);
+      },
+      () => 200
+    );
+
+    const pinned = session.pinMaster({ filters: {}, commits: firstPage, hasMore: true });
+    assert.strictEqual(pinned.commits.length, 100);
+
+    // A background refresh replaces the shared master graph with a larger page.
+    const replacedMaster = { filters: {}, commits: makeFullPage(200), hasMore: true };
+    await session.loadMore(replacedMaster);
+
+    assert.deepStrictEqual(calls, [{ maxCount: 200, skip: 100 }]);
+    assert.strictEqual(session.getSnapshot(replacedMaster).commits.length, 300);
+  });
+
+  it('pinMaster discards active filters and stale apply results', async () => {
+    let releaseApply: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseApply = resolve;
+    });
+    const session = new GraphFilterSession(
+      async () => {
+        await gate;
+        return [makeCommit('f'.repeat(40))];
+      },
+      () => 200
+    );
+    const master = { filters: {}, commits: [makeCommit('m'.repeat(40))], hasMore: false };
+
+    const pendingApply = session.apply({ message: 'old repo' });
+    session.pinMaster(master);
+    releaseApply?.();
+    await pendingApply;
+
+    const snapshot = session.getSnapshot({ filters: {}, commits: [], hasMore: false });
+    assert.deepStrictEqual(snapshot.filters, {});
+    assert.deepStrictEqual(snapshot.commits, master.commits);
+  });
+
   it('apply loads filtered commits without mutating the master graph snapshot', async () => {
     const masterCommits = [makeCommit('m'.repeat(40))];
     const filteredCommits = [makeCommit('f'.repeat(40))];

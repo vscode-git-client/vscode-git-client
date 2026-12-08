@@ -11,20 +11,49 @@ import { GraphFilterSnapshot } from './graphFilterSession';
 import { renderTemplate } from './templateRenderer';
 import { BranchRef, CommitFilters, GraphCommit } from '../types';
 
+export interface GraphFilterRepository {
+  id: string;
+  label: string;
+}
+
+export interface GraphFilterSelection extends GraphFilterSnapshot {
+  branches: BranchRef[];
+}
+
+export interface GraphFilterInitialState {
+  filters: CommitFilters;
+  branches: BranchRef[];
+  commits: GraphCommit[];
+  hasMore: boolean;
+  repositories: GraphFilterRepository[];
+  selectedRepositoryId: string;
+}
+
+/** Callbacks the host uses to push repository-state changes into the open view. */
+export interface GraphFilterViewUpdates {
+  /** Branch refs finished loading or changed; refresh branch suggestions only. */
+  branchesChanged(branches: BranchRef[]): void;
+  /** The active repository changed outside the view; discard filters and reload. */
+  repositoryChanged(): void;
+}
+
 export interface GraphFilterHandlers {
   apply(filters: CommitFilters): Promise<GraphFilterSnapshot>;
   clear(): Promise<GraphFilterSnapshot>;
+  selectRepository?(repositoryId: string): Promise<GraphFilterSelection>;
   openCommitDetails(sha: string, subject: string): Promise<void>;
   openCommitRangeDetails(shas: readonly string[]): Promise<void>;
   getCommitFiles(sha: string): Promise<string[]>;
   openFileDiff(sha: string, filePath: string): Promise<void>;
   loadMore(): Promise<{ commits: GraphCommit[]; hasMore: boolean }>;
   getTotalCount(): Promise<number>;
+  subscribe?(updates: GraphFilterViewUpdates): vscode.Disposable;
 }
 
 type IncomingMessage =
   | { type: 'apply'; filters: CommitFilters; inputRevision?: number }
   | { type: 'clear' }
+  | { type: 'selectRepository'; repositoryId: string }
   | { type: 'close' }
   | { type: 'loadMore' }
   | { type: 'openCommitDetails'; sha: string; subject: string }
@@ -41,15 +70,11 @@ export class GraphFilterView {
   private disposables: vscode.Disposable[] = [];
   private applyRequestId = 0;
   private currentFilters: CommitFilters = {};
+  private handlerSubscription: vscode.Disposable | undefined;
 
   private constructor(
-    private readonly handlers: GraphFilterHandlers,
-    private readonly getInitial: () => {
-      filters: CommitFilters;
-      branches: BranchRef[];
-      commits: GraphCommit[];
-      hasMore: boolean;
-    }
+    private handlers: GraphFilterHandlers,
+    private getInitial: () => GraphFilterInitialState
   ) {
     this.panel = vscode.window.createWebviewPanel(
       GitCommand.GraphFilterView,
@@ -80,22 +105,24 @@ export class GraphFilterView {
       this.panel.onDidDispose(() => this.dispose())
     );
 
+    this.subscribeToHandlers();
     this.postInitial();
   }
 
   static open(
     handlers: GraphFilterHandlers,
-    getInitial: () => {
-      filters: CommitFilters;
-      branches: BranchRef[];
-      commits: GraphCommit[];
-      hasMore: boolean;
-    }
+    getInitial: () => GraphFilterInitialState
   ): GraphFilterView {
     if (GraphFilterView.current) {
-      GraphFilterView.current.panel.reveal(vscode.ViewColumn.Active, false);
-      GraphFilterView.current.postInitial();
-      return GraphFilterView.current;
+      const current = GraphFilterView.current;
+      current.handlers = handlers;
+      current.getInitial = getInitial;
+      current.applyRequestId++;
+      current.currentFilters = {};
+      current.subscribeToHandlers();
+      current.panel.reveal(vscode.ViewColumn.Active, false);
+      current.postInitial();
+      return current;
     }
     const view = new GraphFilterView(handlers, getInitial);
     GraphFilterView.current = view;
@@ -112,6 +139,23 @@ export class GraphFilterView {
     return true;
   }
 
+  private subscribeToHandlers(): void {
+    this.handlerSubscription?.dispose();
+    this.handlerSubscription = this.handlers.subscribe?.({
+      branchesChanged: (branches) => {
+        void this.panel.webview.postMessage({
+          type: 'branches',
+          branches: collectBranchNames(branches)
+        });
+      },
+      repositoryChanged: () => {
+        this.applyRequestId++;
+        this.currentFilters = {};
+        this.postInitial();
+      }
+    });
+  }
+
   private postInitial(): void {
     const { filters, branches, commits, hasMore } = this.getInitial();
     this.postSnapshot({ filters, commits, hasMore }, branches);
@@ -122,13 +166,20 @@ export class GraphFilterView {
     branches: BranchRef[] = this.getInitial().branches,
     inputRevision?: number
   ): void {
+    const initial = this.getInitial();
+    const requestId = this.applyRequestId;
     void this.handlers.getTotalCount().then((totalCount) => {
+      if (requestId !== this.applyRequestId) {
+        return;
+      }
       void this.panel.webview.postMessage({
         type: 'init',
         filters: snapshot.filters,
         branches: collectBranchNames(branches),
         commits: serializeCommits(snapshot.commits),
         hasMore: snapshot.hasMore,
+        repositories: initial.repositories,
+        selectedRepositoryId: initial.selectedRepositoryId,
         totalCount,
         inputRevision,
         virtThreshold: getConfigValue<number>('commitListVirtualizationThreshold', 200)
@@ -193,6 +244,30 @@ export class GraphFilterView {
         this.currentFilters = {};
         this.postSnapshot(await this.handlers.clear());
         return;
+      case 'selectRepository': {
+        if (!this.handlers.selectRepository || !message.repositoryId) {
+          return;
+        }
+        const requestId = ++this.applyRequestId;
+        this.currentFilters = {};
+        let selection: GraphFilterSelection;
+        try {
+          selection = await this.handlers.selectRepository(message.repositoryId);
+        } catch (error) {
+          // The webview already cleared its inputs and entered the loading
+          // state; re-sync it with whichever repository is actually active.
+          if (requestId === this.applyRequestId) {
+            this.applyRequestId++;
+            this.postInitial();
+          }
+          throw error;
+        }
+        if (requestId !== this.applyRequestId) {
+          return;
+        }
+        this.postSnapshot(selection, selection.branches);
+        return;
+      }
       case 'close':
         this.panel.dispose();
         return;
@@ -243,6 +318,8 @@ export class GraphFilterView {
   }
 
   private dispose(): void {
+    this.handlerSubscription?.dispose();
+    this.handlerSubscription = undefined;
     this.disposables.forEach((d) => d.dispose());
     this.disposables = [];
     if (GraphFilterView.current === this) {

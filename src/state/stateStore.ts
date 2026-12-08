@@ -78,6 +78,7 @@ function tagsEqual(a: readonly TagRef[], b: readonly TagRef[]): boolean {
 
 export class StateStore {
   private static readonly DEFAULT_REFRESH_DEBOUNCE_MS = 250;
+  private static readonly REPOSITORY_SWITCH_GRAPH_PREFETCH = 100;
   private _branches: BranchRef[] = [];
   private _tags: TagRef[] = [];
   private _stashes: StashEntry[] = [];
@@ -94,6 +95,7 @@ export class StateStore {
   private _worktreesLoaded = false;
   private _submodulesLoaded = false;
   private _graphFilters: CommitFilters = {};
+  private _graphPageSizeOverride: number | undefined;
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChange = this.emitter.event;
   private _changesRefreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -217,7 +219,25 @@ export class StateStore {
       this.attachAutoRefresh(this.autoRefreshContext);
     }
     this.emitter.fire();
-    await this.requestRefresh(['full']);
+
+    // Phase 1: unblock graph consumers (Graph view, Filter Graph) quickly with a
+    // small first page. Pagination continues from it because hasMore is derived
+    // from the same page size. Any refresh coalesced into this run by the
+    // scheduler also uses the small page, which is harmless for the same reason.
+    this._graphPageSizeOverride = StateStore.REPOSITORY_SWITCH_GRAPH_PREFETCH;
+    try {
+      await this.requestRefresh(['graph']);
+    } finally {
+      this._graphPageSizeOverride = undefined;
+    }
+
+    // Phase 2: load refs, changes and the visible views in the background. The
+    // graph is reloaded at the normal page size only when the Graph view is
+    // visible ('full' expands to visible scopes). Callers that need refs
+    // must not assume they are loaded when this method resolves.
+    this.requestRefresh(['full']).catch((error: unknown) => {
+      this.logger.warn(`Background refresh after repository switch failed: ${String(error)}`);
+    });
     return true;
   }
 
@@ -434,7 +454,8 @@ export class StateStore {
   }
 
   private async loadGraph(): Promise<void> {
-    const maxGraphCommits = getConfigValue<number>('maxGraphCommits', 200);
+    const maxGraphCommits =
+      this._graphPageSizeOverride ?? getConfigValue<number>('maxGraphCommits', 200);
     this._graph = await this.git.getGraph(maxGraphCommits, 0, this._graphFilters);
     this._graphHasMore = this._graph.length === maxGraphCommits;
   }
