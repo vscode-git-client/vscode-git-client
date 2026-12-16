@@ -96,6 +96,7 @@ export class StateStore {
   private _submodulesLoaded = false;
   private _graphFilters: CommitFilters = {};
   private _graphPageSizeOverride: number | undefined;
+  private _refreshEpoch = 0;
   private readonly emitter = new vscode.EventEmitter<void>();
   readonly onDidChange = this.emitter.event;
   private _changesRefreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -201,11 +202,17 @@ export class StateStore {
   }
 
   /**
-   * Switch after old refreshes finish so their results cannot be shown for the
-   * newly selected repository.
+   * Switch repositories: cancel queued refresh/git work for the previous repo,
+   * ignore in-flight refresh results via {@link _refreshEpoch}, then load a
+   * small graph page for the new selection.
    */
   async switchRepository(rootUri: vscode.Uri): Promise<boolean> {
-    await this.refreshScheduler.waitForIdle();
+    if (this.git.samePath(this.git.rootPath, rootUri.fsPath)) {
+      return false;
+    }
+    this._refreshEpoch += 1;
+    this.refreshScheduler.cancelPending();
+    this.git.cancelInFlightCommands();
     if (!this.git.selectRepository(rootUri)) {
       return false;
     }
@@ -268,8 +275,16 @@ export class StateStore {
     await this.requestRefresh(['full']);
   }
 
+  private isRefreshStale(startedEpoch: number): boolean {
+    return startedEpoch !== this._refreshEpoch;
+  }
+
   private async executeRefresh(requestedScopes: ReadonlySet<RefreshScope>): Promise<void> {
+    const startedEpoch = this._refreshEpoch;
     if (!(await this.git.isRepo())) {
+      if (this.isRefreshStale(startedEpoch)) {
+        return;
+      }
       const hadState =
         this._branches.length > 0 ||
         this._tags.length > 0 ||
@@ -314,7 +329,17 @@ export class StateStore {
       updates.push(this.loadSubmodules());
     }
 
-    await Promise.all(updates);
+    try {
+      await Promise.all(updates);
+    } catch (error) {
+      if (this.isRefreshStale(startedEpoch)) {
+        return;
+      }
+      throw error;
+    }
+    if (this.isRefreshStale(startedEpoch)) {
+      return;
+    }
     if (this.createStateFingerprint(scopes) !== previousFingerprint) {
       this.emitter.fire();
     }
@@ -345,12 +370,16 @@ export class StateStore {
   }
 
   private async loadBranches(): Promise<void> {
+    const startedEpoch = this._refreshEpoch;
     const remoteUrlsPromise = this.git.getRemoteFetchUrls().catch(() => new Map<string, string>());
     let locals: BranchRef[] | undefined;
 
     let phaseAOk = false;
     try {
       locals = await this.git.getLocalBranches();
+      if (this.isRefreshStale(startedEpoch)) {
+        return;
+      }
       if (!branchesEqual(this._branches, locals)) {
         this._branches = locals;
         this.emitter.fire();
@@ -363,6 +392,9 @@ export class StateStore {
     try {
       const remoteUrls = await remoteUrlsPromise;
       const remotes = await this.git.getRemoteBranches(remoteUrls);
+      if (this.isRefreshStale(startedEpoch)) {
+        return;
+      }
       const merged = phaseAOk ? [...(locals ?? []), ...remotes] : remotes;
       merged.sort((a, b) => {
         if (a.current) {
@@ -386,18 +418,25 @@ export class StateStore {
   }
 
   private async loadTags(): Promise<void> {
+    const startedEpoch = this._refreshEpoch;
     const availabilityPromise = this.git.getTagAvailabilityByRemote().catch((error) => {
       this.logger.warn(`Failed to compute tag remote availability: ${String(error)}`);
       return new Map<string, Set<string>>();
     });
     try {
       const basic = await this.git.getTagsBasic();
+      if (this.isRefreshStale(startedEpoch)) {
+        return;
+      }
       if (!tagsEqual(this._tags, basic)) {
         this._tags = basic;
         this.emitter.fire();
       }
 
       const availability: ReadonlyMap<string, ReadonlySet<string>> = await availabilityPromise;
+      if (this.isRefreshStale(startedEpoch)) {
+        return;
+      }
       const enriched = this.git.mergeTagAvailability(basic, availability);
       if (!tagsEqual(this._tags, enriched)) {
         this._tags = enriched;
@@ -409,16 +448,31 @@ export class StateStore {
   }
 
   private async loadStashes(): Promise<void> {
-    this._stashes = await this.git.getStashes();
+    const startedEpoch = this._refreshEpoch;
+    const stashes = await this.git.getStashes();
+    if (this.isRefreshStale(startedEpoch)) {
+      return;
+    }
+    this._stashes = stashes;
   }
 
   private async loadWorktrees(): Promise<void> {
-    this._worktrees = await this.git.getWorktrees().catch(() => []);
+    const startedEpoch = this._refreshEpoch;
+    const worktrees = await this.git.getWorktrees().catch(() => []);
+    if (this.isRefreshStale(startedEpoch)) {
+      return;
+    }
+    this._worktrees = worktrees;
     this._worktreesLoaded = true;
   }
 
   private async loadSubmodules(): Promise<void> {
-    this._submodules = await this.git.getSubmodules().catch(() => []);
+    const startedEpoch = this._refreshEpoch;
+    const submodules = await this.git.getSubmodules().catch(() => []);
+    if (this.isRefreshStale(startedEpoch)) {
+      return;
+    }
+    this._submodules = submodules;
     this._submodulesLoaded = true;
     void vscode.commands.executeCommand(
       'setContext',
@@ -428,11 +482,15 @@ export class StateStore {
   }
 
   private async loadChanges(): Promise<void> {
+    const startedEpoch = this._refreshEpoch;
     const [changes, operationState, conflicts] = await Promise.all([
       this.git.getChangedFiles(),
       this.git.getOperationState(),
       this.git.getMergeConflicts()
     ]);
+    if (this.isRefreshStale(startedEpoch)) {
+      return;
+    }
     this._changes = changes;
     this._operationState = operationState;
     this._conflicts = conflicts;
@@ -454,10 +512,15 @@ export class StateStore {
   }
 
   private async loadGraph(): Promise<void> {
+    const startedEpoch = this._refreshEpoch;
     const maxGraphCommits =
       this._graphPageSizeOverride ?? getConfigValue<number>('maxGraphCommits', 200);
-    this._graph = await this.git.getGraph(maxGraphCommits, 0, this._graphFilters);
-    this._graphHasMore = this._graph.length === maxGraphCommits;
+    const graph = await this.git.getGraph(maxGraphCommits, 0, this._graphFilters);
+    if (this.isRefreshStale(startedEpoch)) {
+      return;
+    }
+    this._graph = graph;
+    this._graphHasMore = graph.length === maxGraphCommits;
   }
 
   async loadMoreGraph(): Promise<GraphCommit[]> {
@@ -466,8 +529,12 @@ export class StateStore {
     }
     this._loadingMoreGraph = true;
     try {
+      const startedEpoch = this._refreshEpoch;
       const pageSize = getConfigValue<number>('maxGraphCommits', 200);
       const page = await this.git.getGraph(pageSize, this._graph.length, this._graphFilters);
+      if (this.isRefreshStale(startedEpoch)) {
+        return [];
+      }
       this._graph = [...this._graph, ...page];
       this._graphHasMore = page.length === pageSize;
       this.emitter.fire();

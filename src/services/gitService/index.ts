@@ -1,9 +1,12 @@
+import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { Logger } from '../../logger';
 import { BranchRef, RepositoryContext, TagRef } from '../../types';
+import { GitCommandCancelledError } from '../gitCommandCancelledError';
 import { GitCommandQueue } from '../gitCommandQueue';
 import { SubmoduleService } from '../submoduleService';
 
+import { trackInFlightChild } from './trackInFlightChild';
 import { addAll } from './addAll';
 import { addDetachedWorktree } from './addDetachedWorktree';
 import { addRemote } from './addRemote';
@@ -216,6 +219,7 @@ export class GitService {
   public _vscodeGitApi: Promise<VsCodeGitApi | undefined> | undefined;
   public _vscodeGitRepository: VsCodeGitRepository | undefined;
   public readonly gitCommandQueue = new GitCommandQueue(process.platform === 'win32' ? 2 : 4);
+  readonly inFlightChildren = new Set<cp.ChildProcess>();
 
   static readonly BRANCH_FORMAT = [
     '%(refname:short)',
@@ -286,6 +290,17 @@ export class GitService {
   get gitRoot(): string {
     return this._gitRootCache ?? this.rootPath;
   }
+
+  /** Stop queued Git work and kill in-flight processes (for example on repository switch). */
+  cancelInFlightCommands(): void {
+    const cancelled = new GitCommandCancelledError();
+    this.gitCommandQueue.clearPending(cancelled);
+    for (const child of this.inFlightChildren) {
+      child.kill();
+    }
+  }
+
+  public readonly trackInFlightChild = trackInFlightChild;
 
   /** Re-point all Git operations at the repository selected in VS Code SCM. */
   selectRepository(rootUri: vscode.Uri): boolean {

@@ -41,7 +41,10 @@ function makeStubGit(
     getMergeConflicts: async () => [],
     getWorktrees: async () => [],
     getSubmodules: async () => [],
-    getGraph
+    getGraph,
+    rootPath: '/workspace',
+    samePath: (left: string, right: string) => left === right,
+    cancelInFlightCommands: () => {}
   };
 }
 
@@ -233,6 +236,36 @@ describe('StateStore graph pagination', () => {
 
     await waitFor(() => calls.length >= 2);
     assert.deepStrictEqual(calls[1], { maxCount: 200, skip: 0 });
+  });
+
+  it('switchRepository cancels pending scheduled refreshes for the previous repo', async () => {
+    let refsLoads = 0;
+    const stubGit: Record<string, unknown> = {
+      ...(makeStubGit(async (maxCount) => makeFullPage(maxCount)) as Record<string, unknown>),
+      getLocalBranches: async () => {
+        refsLoads += 1;
+        return [];
+      },
+      selectRepository: (uri: vscode.Uri) => {
+        stubGit.rootPath = uri.fsPath;
+        return true;
+      }
+    };
+    const state = new StateStore(
+      stubGit as never,
+      stubLogger as never,
+      { get: () => undefined } as never,
+      makeWorkspaceState()
+    );
+
+    void state.requestRefresh(['refs'], { delayMs: 100 });
+    await state.switchRepository(vscode.Uri.file('/workspace/submodule'));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.strictEqual(
+      refsLoads,
+      1,
+      'pre-switch pending refs refresh should be cancelled; only post-switch background refs load runs'
+    );
   });
 
   it('switchRepository logs background refresh failures instead of rejecting', async () => {

@@ -168,22 +168,22 @@ export class GraphFilterView {
   ): void {
     const initial = this.getInitial();
     const requestId = this.applyRequestId;
+    void this.panel.webview.postMessage({
+      type: 'init',
+      filters: snapshot.filters,
+      branches: collectBranchNames(branches),
+      commits: serializeCommits(snapshot.commits),
+      hasMore: snapshot.hasMore,
+      repositories: initial.repositories,
+      selectedRepositoryId: initial.selectedRepositoryId,
+      inputRevision,
+      virtThreshold: getConfigValue<number>('commitListVirtualizationThreshold', 200)
+    });
     void this.handlers.getTotalCount().then((totalCount) => {
       if (requestId !== this.applyRequestId) {
         return;
       }
-      void this.panel.webview.postMessage({
-        type: 'init',
-        filters: snapshot.filters,
-        branches: collectBranchNames(branches),
-        commits: serializeCommits(snapshot.commits),
-        hasMore: snapshot.hasMore,
-        repositories: initial.repositories,
-        selectedRepositoryId: initial.selectedRepositoryId,
-        totalCount,
-        inputRevision,
-        virtThreshold: getConfigValue<number>('commitListVirtualizationThreshold', 200)
-      });
+      void this.panel.webview.postMessage({ type: 'totalCount', totalCount });
     });
   }
 

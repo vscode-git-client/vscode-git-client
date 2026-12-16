@@ -521,9 +521,6 @@
         state.hasMore = Boolean(msg.hasMore);
         state.streaming = false;
         state.streamingSeen = false;
-        if (typeof msg.totalCount === 'number' && msg.totalCount >= 0) {
-          state.totalCount = msg.totalCount;
-        }
         const selectedRepositoryId = typeof msg.selectedRepositoryId === 'string'
           ? msg.selectedRepositoryId
           : '';
@@ -532,6 +529,7 @@
         renderRepositoryPicker(msg.repositories, selectedRepositoryId);
         if (repositoryChanged) {
           state.allAuthors = [];
+          state.totalCount = 0;
         }
         if (typeof msg.virtThreshold === 'number' && msg.virtThreshold >= 0) {
           state.virtThreshold = msg.virtThreshold;
@@ -557,6 +555,13 @@
         authorAutocomplete.setSource(state.allAuthors);
         renderPreview();
         if (state.hasMore) { attachLoadMoreObserver(); }
+        return;
+      }
+      if (msg && msg.type === 'totalCount') {
+        if (typeof msg.totalCount === 'number' && msg.totalCount >= 0) {
+          state.totalCount = msg.totalCount;
+          updatePreviewHeader();
+        }
         return;
       }
       if (msg && msg.type === 'appendCommits') {

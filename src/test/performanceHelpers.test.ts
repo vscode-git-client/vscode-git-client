@@ -27,6 +27,21 @@ describe('GitCommandQueue', () => {
 
     assert.strictEqual(maxActive, 2);
   });
+
+  it('clearPending rejects queued commands without running them', async () => {
+    const queue = new GitCommandQueue(1);
+    let ran = false;
+    const queued = queue.run(async () => {
+      ran = true;
+      return 1;
+    });
+    const blocked = queue.run(async () => 2);
+    void blocked.catch(() => {});
+    queue.clearPending(new Error('cancelled'));
+    await queued;
+    await assert.rejects(blocked, /cancelled/);
+    assert.strictEqual(ran, true);
+  });
 });
 
 describe('Windows path and gutter guards', () => {
